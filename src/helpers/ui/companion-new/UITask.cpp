@@ -36,6 +36,9 @@
 #define CTL_TYPE_NODE_DISCOVER_RESP     0x90
 
 #include "icons.h"
+#ifdef VTR_FIELD_TERMINAL
+#include "FieldTerminalUI.h"
+#endif
 
 class SplashScreen : public UIScreen {
   UITask* _task;
@@ -60,6 +63,15 @@ public:
   }
 
   int render(DisplayDriver& display) override {
+#ifdef VTR_FIELD_TERMINAL
+    display.setTextSize(1); display.setColor(UIColor::primary_txt);
+    fieldui::line(display,2,2,124,"VTR / FIELD TERMINAL");
+    fieldui::rule(display,12); fieldui::mascot(display);
+    fieldui::line(display,36,20,90,"MESHCORE");
+    fieldui::line(display,36,32,90,_version_info);
+    fieldui::line(display,36,43,90,"INITIALISING");
+    fieldui::rule(display,55); return 1000;
+#endif
     // meshcore logo
     display.setColor(UIColor::corp_blue);
     int logoWidth = 128;
@@ -150,6 +162,43 @@ class HomeScreen : public UIScreen {
   SensorManager* _sensors;
   NodePrefs* _node_prefs;
   uint8_t _page;
+#ifdef VTR_FIELD_TERMINAL
+  bool _field_mode = true;
+  fieldui::Page _field_page = fieldui::STAT;
+  char _last_sender[62] = {};
+  char _last_message[78] = {};
+  int renderField(DisplayDriver& d) {
+    fieldui::Snapshot s;
+    s.node = _node_prefs->node_name;
+    s.millivolts = _task->getBattMilliVolts();
+    s.externalPower = board.isExternalPowered();
+    s.bluetooth = _task->isBluetoothEnabled();
+    s.connected = _task->hasConnection();
+    s.pin = _task->getBLEPin();
+    s.contacts = _task->getMesh()->getNumContacts();
+    s.queued = _task->getMsgCount();
+    char ages[2][12] = {};
+    for (int i=0; i<2 && i<UI_RECENT_LIST_SIZE; ++i) {
+      const auto& a = recent[(recent_next_idx + UI_RECENT_LIST_SIZE - 1 - i) % UI_RECENT_LIST_SIZE];
+      if (!a.name[0]) continue;
+      s.advert[i] = a.name;
+      uint32_t now = _rtc->getCurrentTime();
+      if (now < a.recv_timestamp) snprintf(ages[i], sizeof(ages[i]), "--");
+      else {
+        uint32_t seconds = now - a.recv_timestamp;
+        if (seconds < 60) snprintf(ages[i], sizeof(ages[i]), "%lus", (unsigned long)seconds);
+        else if (seconds < 3600) snprintf(ages[i], sizeof(ages[i]), "%lum", (unsigned long)seconds/60);
+        else snprintf(ages[i], sizeof(ages[i]), "%luh", (unsigned long)seconds/3600);
+      }
+      s.age[i] = ages[i];
+    }
+    s.sender = _last_sender; s.message = _last_message;
+    s.freq = _node_prefs->freq; s.bandwidth = _node_prefs->bw;
+    s.sf = _node_prefs->sf; s.tx = _node_prefs->tx_power_dbm;
+    fieldui::render(d, _field_page, s);
+    return 1000;
+  }
+#endif
   bool _shutdown_init;
   int recent_next_idx;
   AdvertPath recent[UI_RECENT_LIST_SIZE];
@@ -260,6 +309,12 @@ public:
     recent_next_idx = 0;
   }
 
+#ifdef VTR_FIELD_TERMINAL
+  void rememberMessage(const char* sender, const char* message) {
+    snprintf(_last_sender, sizeof(_last_sender), "%s", sender);
+    snprintf(_last_message, sizeof(_last_message), "%s", message);
+  }
+#endif
   void addToRecents(ContactInfo &contact) {
     auto p = &recent[recent_next_idx];
     recent_next_idx = (recent_next_idx + 1) % UI_RECENT_LIST_SIZE;
@@ -309,6 +364,9 @@ public:
   }
 
   int render(DisplayDriver& display) override {
+#ifdef VTR_FIELD_TERMINAL
+    if (_field_mode) return renderField(display);
+#endif
     display.setColor(UIColor::title_bkg);
     display.fillRect(0, 0, display.width(), 12);
     char tmp[80];
@@ -691,6 +749,22 @@ public:
   }
 
   bool handleInput(char c) override {
+#ifdef VTR_FIELD_TERMINAL
+    if (_field_mode) {
+      if (c == KEY_NEXT || c == KEY_RIGHT) {
+        _field_page = static_cast<fieldui::Page>((_field_page + 1) % fieldui::COUNT);
+      } else if (c == KEY_PREV || c == KEY_LEFT) {
+        _field_page = static_cast<fieldui::Page>((_field_page + fieldui::COUNT - 1) % fieldui::COUNT);
+      } else if (c == KEY_ENTER && _field_page == fieldui::SYS) {
+        _field_mode = false; _page = HomePage::FIRST;
+        _task->showAlert("Hold home: VTR", 1200);
+      }
+      return true;
+    }
+    if (c == KEY_ENTER && _page == HomePage::FIRST) {
+      _field_mode = true; _field_page = fieldui::STAT; return true;
+    }
+#endif
     if (c == KEY_LEFT || c == KEY_PREV) {
       _page = (_page + HomePage::Count - 1) % HomePage::Count;
       return true;
@@ -805,6 +879,17 @@ public:
   }
 
   int render(DisplayDriver& display) override {
+#ifdef VTR_FIELD_TERMINAL
+    if (num_unread > 0) {
+      char heading[32]; snprintf(heading,sizeof(heading),"MSG // INCOMING %d",num_unread);
+      fieldui::frame(display,fieldui::MSG,heading);
+      const auto& p = unread[head];
+      fieldui::line(display,2,13,124,p.origin);
+      fieldui::messageLines(display,p.msg,24,3);
+      return 1000;
+    }
+    return 1000;
+#endif
     char tmp[16];
     display.setCursor(0, 0);
     display.setTextSize(1);
@@ -868,6 +953,9 @@ void UITask::begin(DisplayDriver* display, SensorManager* sensors, NodePrefs* no
   _interfaceManager = serial;
   the_mesh = mesh;
   _ble_pin = ble_pin;
+#ifdef VTR_FIELD_TERMINAL
+  _msgcount = 0;
+#endif
 
 #if defined(PIN_USER_BTN)
   user_btn.begin();
@@ -945,6 +1033,9 @@ void UITask::onMessageRecv(mesh::Packet *pkt, const ContactInfo &from, uint8_t t
   if (!(txt_type == TXT_TYPE_PLAIN || txt_type == TXT_TYPE_SIGNED_PLAIN)) return;
 
   uint8_t path_count = pkt->isRouteFlood() ? pkt->getPathHashCount() : 0xFF;
+#ifdef VTR_FIELD_TERMINAL
+  ((HomeScreen*)home)->rememberMessage(from.name, text);
+#endif
   ((MsgPreviewScreen *) msg_preview)->addPreview(path_count, from.name, text);
   setCurrScreen(msg_preview);
 
@@ -968,6 +1059,9 @@ void UITask::onMessageRecv(mesh::Packet *pkt, const ContactInfo &from, uint8_t t
 
 void UITask::onChannelMessageRecv(mesh::Packet *pkt, ChannelDetails& channel_details, const char* text) {
   uint8_t path_count = pkt->isRouteFlood() ? pkt->getPathHashCount() : 0xFF;
+#ifdef VTR_FIELD_TERMINAL
+  ((HomeScreen*)home)->rememberMessage(channel_details.name, text);
+#endif
   ((MsgPreviewScreen *) msg_preview)->addPreview(path_count, channel_details.name, text);
   setCurrScreen(msg_preview);
 
