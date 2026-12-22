@@ -10,7 +10,7 @@ enum Page : uint8_t { STAT, MESH, MSG, NET, SYS, COUNT };
 struct Snapshot {
   const char* node = "";
   uint16_t millivolts = 0;
-  bool externalPower = false, bluetooth = false, connected = false;
+  bool externalPower = false, bluetooth = false, connected = false, bleConnected = false;
   uint32_t pin = 0;
   int contacts = 0, queued = 0;
   const char* advert[2] = {"", ""};
@@ -48,6 +48,22 @@ inline void frame(DisplayDriver& d, Page page, const char* heading) {
     if (i == page) { d.fillRect(x, 55, w, 9); d.setColor(UIColor::window_bkg); }
     int tx = x + (w - (int)strlen(tabs[i])*6)/2;
     d.setCursor(tx, 56); d.print(tabs[i]); d.setColor(UIColor::primary_txt);
+  }
+}
+inline void pairing(DisplayDriver& d, uint32_t pin, bool success) {
+  d.setTextSize(1); d.setColor(UIColor::primary_txt);
+  line(d,2,1,124,"PIPCORE / SETUP"); rule(d,10); rule(d,53);
+  if (success) {
+    d.setTextSize(2); d.setCursor(28,20); d.print("PAIRED");
+    d.setTextSize(1);
+    line(d,16,42,112,"Pairing complete");
+    line(d,28,56,100,"Opening STAT");
+  } else {
+    line(d,13,13,112,"BLUETOOTH PAIRING");
+    char code[7]; snprintf(code,sizeof(code),"%06lu",(unsigned long)(pin % 1000000));
+    d.setTextSize(2); d.setCursor(28,23); d.print(code); d.setTextSize(1);
+    line(d,13,43,112,"Open MeshCore app");
+    line(d,37,56,90,"PRG: SKIP");
   }
 }
 inline void mascot(DisplayDriver& d) {
@@ -151,8 +167,8 @@ inline void render(DisplayDriver& d, Page p, const Snapshot& s) {
       frame(d,p,"SYS // RADIO");
       snprintf(buf,sizeof(buf),"RF %.3f MHz",s.freq); line(d,2,13,124,buf);
       snprintf(buf,sizeof(buf),"BW %.2f SF%d TX%d",s.bandwidth,s.sf,s.tx); line(d,2,23,124,buf);
-      if (!s.connected && s.bluetooth && s.pin) snprintf(buf,sizeof(buf),"BLE PIN: %06lu",(unsigned long)s.pin);
-      else snprintf(buf,sizeof(buf),"BLE %s / %s",s.bluetooth?"ON":"OFF",s.connected?"LINK":"IDLE");
+      if (!s.bleConnected && s.bluetooth && s.pin) snprintf(buf,sizeof(buf),"BLE PIN: %06lu",(unsigned long)s.pin);
+      else snprintf(buf,sizeof(buf),"BLE %s / %s",s.bluetooth?"ON":"OFF",s.bleConnected?"LINK":"IDLE");
       line(d,2,33,124,buf); line(d,2,43,124,"Hold PRG: stock UI"); break;
     default: break;
   }

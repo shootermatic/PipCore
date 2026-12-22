@@ -1,6 +1,6 @@
 # PipCore v0.2 development — experimental Heltec V3 companion
 
-PipCore is an unofficial retro-inspired OLED interface for MeshCore, based on upstream companion-v1.19.0 (MIT licence). It preserves stock radio, BLE, Wi-Fi, channels, contacts and app protocol. The single PRG button cycles STAT, MESH, MSG and SYS; double press goes back. After the boot rescue window, long press SYS to access stock UI and long press stock home to return. Incoming messages use stock preview behaviour. The original Pip portrait is monochrome, 28×38 pixels.
+PipCore is an unofficial retro-inspired OLED interface for MeshCore, based on upstream companion-v1.19.0 (MIT licence). It preserves stock radio, BLE, Wi-Fi, channels, contacts and app protocol. The single PRG button cycles STAT, MESH, MSG, NET and SYS; double press goes back. After the boot rescue window, long press SYS to access stock UI and long press stock home to return. Incoming messages use stock preview behaviour. The original Pip portrait is monochrome, 28×38 pixels.
 
 ## Build and install
 
@@ -38,3 +38,11 @@ Hold on MSG to open Quick Send. Tap to advance; double tap to go back. The seven
 - From a spare board, send each canned message with the phone disconnected. Confirm receipt on a standard MeshCore peer sharing the private key; verify other peers cannot decode. Check if app conversation history displays on-device sends; the protocol send path queues radio packets directly, so local app conversation history is not guaranteed.
 - Cancel, let confirmation expire, sleep/wake mid-confirm, and receive a message during confirmation; no unexpected transmission. Help! must need extra confirmation. Change/reorder/delete the selected channel in the app; a changed name/key must not silently send elsewhere.
 - Connect to 2.4 GHz Wi-Fi, compare NET IP and signal with the router/app, then disconnect and verify normal LoRa/BT operation. Check stock UI is still accessible via long press on SYS.
+
+### First-time Bluetooth pairing
+
+After the splash, a device with Bluetooth enabled, a valid pairing PIN and no stored Bluetooth bonds displays the actual six-digit MeshCore PIN in large type. Open the standard MeshCore app, connect and enter that PIN. The confirmation is shown for two seconds after Bluetooth authentication, then STAT is shown. Wi-Fi/USB connections do not count as Bluetooth authentication. No PIN is generated or persisted by PipCore; it uses the active MeshCore PIN and the ESP32 Bluetooth stack's bond storage.
+
+Tap PRG to skip to STAT for this boot. Setup stays active until successful authentication or skip, but the OLED resumes its configured sleep timeout after a two-minute initial display window to limit burn-in and battery drain. Tap to wake it; the setup page remains available. Normal incoming message previews retain priority. On a subsequent boot an existing Bluetooth bond suppresses setup; Bluetooth disconnection does not bring it back. An ordinary firmware upload may preserve old bonds. If the phone forgets the device, or a different phone needs to pair, the active PIN remains available on SYS while BLE is enabled and disconnected, even if a Wi-Fi client is connected. Clearing existing bonds makes setup appear on the next boot. The boot rescue long press is unchanged.
+
+Hardware validation: test clean unbonded boot, correct/incorrect PIN, successful authentication, disconnect, power cycle with a stored bond, skip and re-enter after reboot, Wi-Fi-only connection, incoming message preview during setup, and OLED sleep/wake. Host tests cover layout and state transitions, not actual ESP32 Bluetooth bonding.

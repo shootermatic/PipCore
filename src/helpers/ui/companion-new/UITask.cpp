@@ -39,6 +39,8 @@
 #ifdef VTR_FIELD_TERMINAL
 #include "FieldTerminalUI.h"
 #include "PipQuickSend.h"
+#include "PipPairing.h"
+#include <esp_gap_ble_api.h>
 #include <Preferences.h>
 #include <Utils.h>
 #endif
@@ -171,6 +173,8 @@ class HomeScreen : public UIScreen {
   char _last_sender[62] = {};
   char _last_message[78] = {};
   pipquick::Flow _quick;
+  pippair::Flow _pairing;
+  uint32_t _pairingBondCheckedAt = 0;
   bool _binding_loaded = false, _has_binding = false;
   uint8_t _binding[32] = {}, _candidate_digest[32] = {};
   int _candidate = -1;
@@ -321,6 +325,10 @@ class HomeScreen : public UIScreen {
     return true;
   }
   int renderField(DisplayDriver& d) {
+    if (_pairing.phase != pippair::Flow::Normal) {
+      fieldui::pairing(d, _task->getBLEPin(), _pairing.phase == pippair::Flow::Success);
+      return 250;
+    }
     if (_quick.phase!=pipquick::Flow::Idle) { renderQuick(d); return 1000; }
     fieldui::Snapshot s;
     s.node = _node_prefs->node_name;
@@ -328,6 +336,7 @@ class HomeScreen : public UIScreen {
     s.externalPower = board.isExternalPowered();
     s.bluetooth = _task->isBluetoothEnabled();
     s.connected = _task->hasConnection();
+    s.bleConnected = _task->hasBluetoothConnection();
     s.pin = _task->getBLEPin();
     s.contacts = _task->getMesh()->getNumContacts();
     s.queued = _task->getMsgCount();
@@ -474,9 +483,21 @@ public:
   {
     memset(recent, 0, sizeof(recent));
     recent_next_idx = 0;
+#ifdef VTR_FIELD_TERMINAL
+    // Existing bonds survive ordinary firmware updates; only a genuinely
+    // unbonded device starts pairing setup. The stack owns bond persistence.
+    const bool enabled = _task->isBluetoothEnabled();
+    const uint32_t pin = _task->getBLEPin();
+    _pairing.begin(enabled, pin > 0 && pin <= 999999,
+                   enabled && esp_ble_get_bond_device_num() > 0,
+                   _task->hasBluetoothConnection(), millis());
+#endif
   }
 
 #ifdef VTR_FIELD_TERMINAL
+  bool keepPairingAwake() const {
+    return _field_mode && _pairing.keepAwake(millis());
+  }
   void rememberMessage(const char* sender, const char* message) {
     _quick.cancel();
     snprintf(_last_sender, sizeof(_last_sender), "%s", sender);
@@ -527,6 +548,17 @@ public:
 
   void poll() override {
 #ifdef VTR_FIELD_TERMINAL
+    const uint32_t now = millis();
+    const bool enabled = _task->isBluetoothEnabled();
+    bool paired = _task->hasBluetoothConnection();
+    // If pairing finished while an incoming-message preview was open and the
+    // phone has already disconnected, a newly saved bond is still sufficient.
+    if (_pairing.phase == pippair::Flow::Waiting && enabled && !paired &&
+        uint32_t(now - _pairingBondCheckedAt) >= 500) {
+      _pairingBondCheckedAt = now;
+      paired = esp_ble_get_bond_device_num() > 0;
+    }
+    _pairing.update(enabled, paired, now);
     if (_quick.expired(millis())) _quick.phase=pipquick::Flow::Menu;
 #endif
     if (_shutdown_init && !_task->isButtonPressed()) {  // must wait for USR button to be released
@@ -922,6 +954,13 @@ public:
   bool handleInput(char c) override {
 #ifdef VTR_FIELD_TERMINAL
     if (_field_mode) {
+      if (_pairing.phase != pippair::Flow::Normal) {
+        const uint8_t key = static_cast<uint8_t>(c);
+        if (key == KEY_NEXT || key == KEY_RIGHT || key == KEY_PREV || key == KEY_LEFT || key == KEY_ENTER) {
+          _pairing.skip(); _field_page = fieldui::STAT;
+        }
+        return true;
+      }
       if (_quick.phase!=pipquick::Flow::Idle) return quickInput(c);
       if (c==KEY_ENTER && _field_page==fieldui::MSG) { openQuick(); return true; }
       if (c == KEY_NEXT || c == KEY_RIGHT) {
@@ -1511,6 +1550,12 @@ void UITask::loop() {
       // because OLED panels burn in quickly; only enable for LCD targets or
       // where the display is replaceable.
       if (board.isExternalPowered()) {
+        _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;
+      }
+#endif
+#ifdef VTR_FIELD_TERMINAL
+      if (curr == home && ((HomeScreen*)home)->keepPairingAwake()) {
+        // Keep setup visible for two minutes, then resume stock OLED sleep.
         _auto_off = millis() + _node_prefs->ui_auto_off_delay * 1000;
       }
 #endif

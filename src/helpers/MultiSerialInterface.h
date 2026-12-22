@@ -90,6 +90,17 @@ public:
     return false; 
   }
 
+  // Distinguish authenticated BLE from USB/Wi-Fi companion connections.
+  bool isBluetoothConnected() const {
+    if (!_enabled) return false;
+    for (const auto& iface : _interfaces) {
+      if (iface.instance && iface.type == InterfaceType::Bluetooth) {
+        return iface.instance->isEnabled() && iface.instance->isConnected();
+      }
+    }
+    return false;
+  }
+
   // enable all interfaces
   void enable() override {
     _enabled = true;

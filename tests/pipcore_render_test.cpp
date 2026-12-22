@@ -1,5 +1,6 @@
 #include <helpers/ui/DisplayDriver.h>
 #include "FieldTerminalUI.h"
+#include "PipPairing.h"
 #include <cassert>
 #include <iostream>
 #include <string>
@@ -36,5 +37,32 @@ int main(){
   s.connected=true;fieldui::render(d,fieldui::STAT,s);assert(d.has("APP CONNECTED"));
   fieldui::frame(d,fieldui::MSG,"MSG // INCOMING 32");fieldui::messageLines(d,s.message,24,3);
   fieldui::line(d,36,43,90,"INITIALISING");fieldui::mascot(d);
-  std::cout<<"PASS: all five screens, live-value formatting, empty states, long text, UTF-8, incoming preview and startup elements fit within 128x64.\n";
+  d.texts.clear();
+  fieldui::pairing(d, 12345, false); assert(d.has("012345")); assert(d.has("PRG: SKIP"));
+  d.texts.clear();
+  fieldui::pairing(d, 999999, true); assert(d.has("PAIRED")); assert(!d.has("999999"));
+  d.texts.clear();
+  s.connected=true; s.bleConnected=false;
+  fieldui::render(d,fieldui::SYS,s); assert(d.has("BLE PIN: 123456")); // Wi-Fi alone must not hide the PIN
+  d.texts.clear();
+  s.bleConnected=true;
+  fieldui::render(d,fieldui::SYS,s); assert(d.has("BLE ON / LINK")); assert(!d.has("BLE PIN: 123456"));
+  using P=pippair::Flow;
+  P pairing; pairing.begin(true,true,false,false,100);
+  assert(pairing.phase==P::Waiting); assert(pairing.keepAwake(100));
+  pairing.update(true,false,100+P::VisibleMs);
+  assert(pairing.phase==P::Waiting && !pairing.keepAwake(100+P::VisibleMs));
+  pairing.update(true,true,100+P::VisibleMs+1);
+  assert(pairing.phase==P::Success && pairing.keepAwake(100+P::VisibleMs+1));
+  pairing.update(true,false,100+P::VisibleMs+1+P::SuccessMs);
+  assert(pairing.phase==P::Normal);
+  pairing.update(true,false,999999); assert(pairing.phase==P::Normal);
+  pairing.begin(true,true,true,false,0); assert(pairing.phase==P::Normal); // previously bonded
+  pairing.begin(true,true,false,false,0); pairing.skip(); assert(pairing.phase==P::Normal);
+  pairing.begin(true,true,false,false,0); assert(pairing.phase==P::Waiting); // skip not persistent
+  pairing.update(false,false,10); assert(pairing.phase==P::Normal);
+  pairing.begin(false,true,false,false,0); assert(pairing.phase==P::Normal);
+  pairing.begin(true,false,false,false,0); assert(pairing.phase==P::Normal);
+  pairing.begin(true,true,false,false,UINT32_MAX-50); assert(pairing.keepAwake(20));
+  std::cout<<"PASS: all five screens, live-value formatting, empty states, long text, UTF-8, incoming preview, startup and pairing screens fit within 128x64; pairing state tests passed.\n";
 }
