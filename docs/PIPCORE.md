@@ -1,4 +1,4 @@
-# PipCore v0.1 — experimental Heltec V3 companion
+# PipCore v0.2 development — experimental Heltec V3 companion
 
 PipCore is an unofficial retro-inspired OLED interface for MeshCore, based on upstream companion-v1.19.0 (MIT licence). It preserves stock radio, BLE, Wi-Fi, channels, contacts and app protocol. The single PRG button cycles STAT, MESH, MSG and SYS; double press goes back. After the boot rescue window, long press SYS to access stock UI and long press stock home to return. Incoming messages use stock preview behaviour. The original Pip portrait is monochrome, 28×38 pixels.
 
@@ -13,3 +13,28 @@ Wi-Fi can be set through the MeshCore companion app over BLE, using the normal s
 Run `c++ -std=c++11 -Wno-unused-parameter -I src -I src/helpers/ui/companion-new tests/pipcore_render_test.cpp -o /tmp/pipcore-render-test && /tmp/pipcore-render-test` for host renderer bounds and formatting. The original target was compiled successfully by the project owner; the newer portrait passed host checks only. RF, persistence and device-level tests are still required. This is not a verified emergency communication system.
 
 Upstream: https://github.com/meshcore-dev/MeshCore/tree/companion-v1.19.0. Licence: [MIT](../license.txt).
+
+## v0.2 development — phone-free quick messages
+
+Use the same `Heltec_v3_field_terminal_ble` target. The NET tab shows configured Wi-Fi state, IPv4 address and RSSI (no passwords). Configure Wi-Fi via the MeshCore app; the firmware keeps the upstream LoRa and BLE behavior. Do not expose the stock LAN companion port to the public internet. Wi-Fi failure does not intentionally disable LoRa.
+
+### One-time quick-message setup
+
+1. Pair the device using the standard MeshCore companion app. Create or import a **private** group channel in that app. Share its QR/key privately with intended members; all participating devices need the same secret and compatible radio settings. Public and hashtag channels are not appropriate for private quick messages. The skin never generates a universal key, logs a key, or falls back to Public.
+2. On PipCore's MSG tab, hold PRG to open setup. Tap to cycle through eligible channels and the Back item; double tap to go backwards. Hold PRG to save the shown channel. The UI shows the slot and channel name. Names longer than the OLED width are shortened with `~`.
+3. The selection is stored as a SHA-256 binding to the selected name and secret in the ESP32's local NVS `pipcore` namespace; it is not a new encryption key. If the channel is renamed, removed or its secret changed, quick send stops until you select a valid channel again. Public, hashtag, slot zero, empty and known public/derived keys are excluded. A user must still ensure their private channel uses a randomly generated secret. A reset or erase may remove this binding.
+
+### Sending messages
+
+Hold on MSG to open Quick Send. Tap to advance; double tap to go back. The seven defaults are: Roger that; Negative; All OK; On my way; I'm safe; Need pickup; Help!. Change channel and Back follow the message list. Hold to select a message, check the destination, then hold to confirm (Help! requires an additional hold). Tap/double tap to cancel a confirmation. Confirmations expire after 12 seconds; waking a sleeping screen cannot send. Incoming messages cancel the quick-send dialog. After a successful submission a five-second cooldown prevents rapid repeat submissions; there is no automatic retransmission. A long press within the first eight seconds of boot retains stock rescue behavior. The received message preview on MSG is shortened to make room for the quick-send hint; automatic full preview behavior remains unchanged.
+
+`Message queued` means the stock MeshCore API accepted the packet locally, **not** that another device received it. Group messages have no end-to-end delivery confirmation. Do not use this experimental build as a substitute for dependable emergency communication.
+
+### v0.2 test checklist before release
+
+- Host tests: from the root, run the renderer command above and `c++ -std=c++11 -I src/helpers/ui/companion-new tests/pipcore_quick_test.cpp -o /tmp/pipcore-quick && /tmp/pipcore-quick`.
+- Build the ESP32 target. Verify normal boot, app pairing and send/receive as for v0.1.
+- With no private channel, MSG must not transmit. Create/import a private channel with the app; bind and reboot to confirm persistence. Ensure Public or hashtag channels do not appear in the selector.
+- From a spare board, send each canned message with the phone disconnected. Confirm receipt on a standard MeshCore peer sharing the private key; verify other peers cannot decode. Check if app conversation history displays on-device sends; the protocol send path queues radio packets directly, so local app conversation history is not guaranteed.
+- Cancel, let confirmation expire, sleep/wake mid-confirm, and receive a message during confirmation; no unexpected transmission. Help! must need extra confirmation. Change/reorder/delete the selected channel in the app; a changed name/key must not silently send elsewhere.
+- Connect to 2.4 GHz Wi-Fi, compare NET IP and signal with the router/app, then disconnect and verify normal LoRa/BT operation. Check stock UI is still accessible via long press on SYS.

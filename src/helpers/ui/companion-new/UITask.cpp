@@ -38,6 +38,9 @@
 #include "icons.h"
 #ifdef VTR_FIELD_TERMINAL
 #include "FieldTerminalUI.h"
+#include "PipQuickSend.h"
+#include <Preferences.h>
+#include <Utils.h>
 #endif
 
 class SplashScreen : public UIScreen {
@@ -65,9 +68,9 @@ public:
   int render(DisplayDriver& display) override {
 #ifdef VTR_FIELD_TERMINAL
     display.setTextSize(1); display.setColor(UIColor::primary_txt);
-    fieldui::line(display,2,2,124,"VTR / FIELD TERMINAL");
+    fieldui::line(display,2,2,124,"PIPCORE / TERMINAL");
     fieldui::rule(display,12); fieldui::mascot(display);
-    fieldui::line(display,36,20,90,"MESHCORE");
+    fieldui::line(display,36,20,90,"PIPCORE v0.2");
     fieldui::line(display,36,32,90,_version_info);
     fieldui::line(display,36,43,90,"INITIALISING");
     fieldui::rule(display,55); return 1000;
@@ -167,7 +170,158 @@ class HomeScreen : public UIScreen {
   fieldui::Page _field_page = fieldui::STAT;
   char _last_sender[62] = {};
   char _last_message[78] = {};
+  pipquick::Flow _quick;
+  bool _binding_loaded = false, _has_binding = false;
+  uint8_t _binding[32] = {}, _candidate_digest[32] = {};
+  int _candidate = -1;
+
+  // The phone app owns channel creation and secret sharing. Bind to the actual
+  // name+key, not just a mutable slot; never create or fall back to Public.
+  bool privateChannel(int slot, ChannelDetails& ch) {
+    if (!_task->getMesh()->getChannel(slot, ch) || !memchr(ch.name, 0, sizeof(ch.name))) return false;
+    if (!pipquick::eligible(slot, ch.name, ch.channel.secret, sizeof(ch.channel.secret))) return false;
+    uint8_t derived[32];
+    mesh::Utils::sha256(derived, sizeof(derived), (const uint8_t*)ch.name, strlen(ch.name));
+    if (memcmp(ch.channel.secret, derived, 16)==0) return false;
+    const uint8_t prefix = '#';
+    mesh::Utils::sha256(derived, sizeof(derived), &prefix, 1, (const uint8_t*)ch.name, strlen(ch.name));
+    return memcmp(ch.channel.secret, derived, 16)!=0;
+  }
+  void digestChannel(const ChannelDetails& ch, uint8_t* out) {
+    mesh::Utils::sha256(out, 32, (const uint8_t*)ch.name, strlen(ch.name), ch.channel.secret, sizeof(ch.channel.secret));
+  }
+  void loadBinding() {
+    if (_binding_loaded) return;
+    _binding_loaded = true;
+    Preferences prefs;
+    if (prefs.begin("pipcore", true)) {
+      _has_binding = prefs.getBytesLength("quickDest")==sizeof(_binding) &&
+                     prefs.getBytes("quickDest", _binding, sizeof(_binding))==sizeof(_binding);
+      prefs.end();
+    }
+  }
+  int boundChannel(ChannelDetails& ch) {
+    loadBinding();
+    if (!_has_binding) return -1;
+    for (int slot=1; slot<MAX_GROUP_CHANNELS; ++slot) {
+      if (!privateChannel(slot,ch)) continue;
+      uint8_t digest[32]; digestChannel(ch,digest);
+      if (memcmp(digest,_binding,sizeof(digest))==0) return slot;
+    }
+    return -1;
+  }
+  bool candidateMatches(ChannelDetails& ch) {
+    if (_candidate<1 || !privateChannel(_candidate,ch)) return false;
+    uint8_t digest[32]; digestChannel(ch,digest);
+    return memcmp(digest,_candidate_digest,sizeof(digest))==0;
+  }
+  void moveCandidate(int delta) {
+    int slot = _candidate<1?0:_candidate;
+    ChannelDetails ch;
+    for (int i=0; i<MAX_GROUP_CHANNELS; ++i) {
+      slot=(slot+delta+MAX_GROUP_CHANNELS)%MAX_GROUP_CHANNELS;
+      if (slot==0) { _candidate=-1; return; }  // explicit Back item
+      if (privateChannel(slot,ch)) { _candidate=slot; digestChannel(ch,_candidate_digest); return; }
+    }
+    _candidate=-1;
+  }
+  void openPicker() {
+    _quick.phase=pipquick::Flow::Channels; _candidate=-1; moveCandidate(1);
+  }
+  bool saveCandidate() {
+    ChannelDetails ch;
+    if (!candidateMatches(ch)) return false;
+    Preferences prefs;
+    if (!prefs.begin("pipcore",false)) return false;
+    const bool ok=prefs.putBytes("quickDest",_candidate_digest,sizeof(_candidate_digest))==sizeof(_candidate_digest);
+    prefs.end();
+    if (ok) { memcpy(_binding,_candidate_digest,sizeof(_binding)); _has_binding=true; _binding_loaded=true; }
+    return ok;
+  }
+  void openQuick() {
+    ChannelDetails ch; _quick.open(boundChannel(ch)>0);
+    if (_quick.phase==pipquick::Flow::Channels) openPicker();
+  }
+  void renderQuick(DisplayDriver& d) {
+    using namespace pipquick;
+    ChannelDetails ch;
+    char buf[48];
+    if (_quick.phase==Flow::Channels) {
+      fieldui::frame(d,fieldui::MSG,"MSG // SET CHANNEL");
+      if (_candidate<0) {
+        fieldui::line(d,2,13,124,"Back / no selection");
+        fieldui::line(d,2,23,124,"Add private in app");
+        fieldui::line(d,2,43,124,"Tap: next Hold: back");
+      } else if (candidateMatches(ch)) {
+        snprintf(buf,sizeof(buf),"PRIVATE / SLOT %d",_candidate);
+        fieldui::line(d,2,13,124,buf);
+        fieldui::line(d,2,25,124,ch.name);
+        fieldui::line(d,2,43,124,"Tap: next Hold: save");
+      } else {
+        fieldui::line(d,2,20,124,"Channel changed");
+        fieldui::line(d,2,43,124,"Tap: refresh");
+      }
+      return;
+    }
+    int slot=boundChannel(ch);
+    if (slot<1) {
+      fieldui::frame(d,fieldui::MSG,"MSG // QUICK SEND");
+      fieldui::line(d,2,17,124,"No private channel");
+      fieldui::line(d,2,43,124,"Hold: set channel"); return;
+    }
+    if (_quick.phase==Flow::Menu) {
+      fieldui::frame(d,fieldui::MSG,"MSG // QUICK SEND");
+      snprintf(buf,sizeof(buf),"TO %d: %s",slot,ch.name); fieldui::line(d,2,13,124,buf);
+      const char* item=_quick.selection==ChangeChannel?"Change channel":(_quick.selection==Back?"Back":message(_quick.selection));
+      fieldui::line(d,2,26,124,item);
+      snprintf(buf,sizeof(buf),"%d/%d Hold: select",_quick.selection+1,MenuCount); fieldui::line(d,2,43,124,buf);
+    } else {
+      fieldui::frame(d,fieldui::MSG,_quick.phase==Flow::HelpConfirm?"HELP // CONFIRM AGAIN":"MSG // CONFIRM SEND");
+      snprintf(buf,sizeof(buf),"TO %d: %s",slot,ch.name); fieldui::line(d,2,13,124,buf);
+      fieldui::line(d,2,26,124,message(_quick.selection));
+      fieldui::line(d,2,43,124,"Tap: cancel Hold: OK");
+    }
+  }
+  bool quickInput(char c) {
+    using namespace pipquick;
+    const bool next=c==KEY_NEXT || c==KEY_RIGHT;
+    const bool prev=c==KEY_PREV || c==KEY_LEFT;
+    const bool enter=c==KEY_ENTER;
+    uint32_t now=millis();
+    if (_quick.expired(now)) { _quick.phase=Flow::Menu; return true; }
+    if (_quick.phase==Flow::Channels) {
+      if (next || prev) moveCandidate(next?1:-1);
+      else if (enter) {
+        if (_candidate<0) _quick.cancel();
+        else if (saveCandidate()) { _quick.open(true); _task->showAlert("Channel saved",1000); }
+        else { openPicker(); _task->showAlert("Not saved",1000); }
+      }
+      return true;
+    }
+    ChannelDetails ch;
+    if (boundChannel(ch)<1) { if (enter) openPicker(); else if(next||prev) _quick.cancel(); return true; }
+    if (_quick.phase==Flow::Menu) {
+      if (next || prev) _quick.menuMove(next?1:-1);
+      else if (enter) {
+        if (_quick.selection==ChangeChannel) openPicker();
+        else if (_quick.selection==Back) _quick.cancel();
+        else _quick.arm(now);
+      }
+      return true;
+    }
+    if (next || prev || c==KEY_CANCEL) { _quick.phase=Flow::Menu; return true; }
+    if (!enter || !_quick.confirm(now)) return true;
+    if (!_quick.canSend(now)) { _task->showAlert("Wait 5s to resend",1200); return true; }
+    // Resolve and validate immediately before queueing with stock API.
+    if (boundChannel(ch)<1) { openPicker(); _task->showAlert("Channel changed",1200); return true; }
+    const char* text=message(_quick.selection);
+    if (_task->getMesh()->sendGroupMessage(_rtc->getCurrentTimeUnique(),ch.channel,_node_prefs->node_name,text,strlen(text))) {
+      _quick.queued(now); _task->showAlert("Message queued",1200);
+    } else _task->showAlert("Queue failed",1200);
+    return true;
+  }
   int renderField(DisplayDriver& d) {
+    if (_quick.phase!=pipquick::Flow::Idle) { renderQuick(d); return 1000; }
     fieldui::Snapshot s;
     s.node = _node_prefs->node_name;
     s.millivolts = _task->getBattMilliVolts();
@@ -195,6 +349,19 @@ class HomeScreen : public UIScreen {
     s.sender = _last_sender; s.message = _last_message;
     s.freq = _node_prefs->freq; s.bandwidth = _node_prefs->bw;
     s.sf = _node_prefs->sf; s.tx = _node_prefs->tx_power_dbm;
+#ifdef ENABLE_WIFI_INTERFACE
+    char ip[16] = {};
+    if (_field_page==fieldui::NET) {
+      s.wifiEnabled=_node_prefs->wifi_enabled;
+      s.wifiConfigured=_node_prefs->getWifiSSID()[0]!=0;
+      s.wifiConnected=WiFi.status()==WL_CONNECTED;
+      if (s.wifiConnected) {
+        IPAddress addr=WiFi.localIP();
+        snprintf(ip,sizeof(ip),"%u.%u.%u.%u",(unsigned)addr[0],(unsigned)addr[1],(unsigned)addr[2],(unsigned)addr[3]);
+        s.ip=ip; s.rssi=WiFi.RSSI();
+      }
+    }
+#endif
     fieldui::render(d, _field_page, s);
     return 1000;
   }
@@ -311,6 +478,7 @@ public:
 
 #ifdef VTR_FIELD_TERMINAL
   void rememberMessage(const char* sender, const char* message) {
+    _quick.cancel();
     snprintf(_last_sender, sizeof(_last_sender), "%s", sender);
     snprintf(_last_message, sizeof(_last_message), "%s", message);
   }
@@ -358,6 +526,9 @@ public:
 #endif
 
   void poll() override {
+#ifdef VTR_FIELD_TERMINAL
+    if (_quick.expired(millis())) _quick.phase=pipquick::Flow::Menu;
+#endif
     if (_shutdown_init && !_task->isButtonPressed()) {  // must wait for USR button to be released
       _task->shutdown();
     }
@@ -751,13 +922,15 @@ public:
   bool handleInput(char c) override {
 #ifdef VTR_FIELD_TERMINAL
     if (_field_mode) {
+      if (_quick.phase!=pipquick::Flow::Idle) return quickInput(c);
+      if (c==KEY_ENTER && _field_page==fieldui::MSG) { openQuick(); return true; }
       if (c == KEY_NEXT || c == KEY_RIGHT) {
         _field_page = static_cast<fieldui::Page>((_field_page + 1) % fieldui::COUNT);
       } else if (c == KEY_PREV || c == KEY_LEFT) {
         _field_page = static_cast<fieldui::Page>((_field_page + fieldui::COUNT - 1) % fieldui::COUNT);
       } else if (c == KEY_ENTER && _field_page == fieldui::SYS) {
         _field_mode = false; _page = HomePage::FIRST;
-        _task->showAlert("Hold home: VTR", 1200);
+        _task->showAlert("Hold home: PipCore", 1200);
       }
       return true;
     }
@@ -1400,6 +1573,10 @@ char UITask::handleLongPress(char c) {
     the_mesh->enterCLIRescue();
     c = 0;   // consume event
   }
+#ifdef VTR_FIELD_TERMINAL
+  // A hold on a sleeping screen wakes it; it cannot confirm a hidden send.
+  if (c && _display && !_display->isOn()) return checkDisplayOn(c);
+#endif
   return c;
 }
 

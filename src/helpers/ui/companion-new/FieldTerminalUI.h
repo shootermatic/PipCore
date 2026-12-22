@@ -6,7 +6,7 @@
 #include <string.h>
 
 namespace fieldui {
-enum Page : uint8_t { STAT, MESH, MSG, SYS, COUNT };
+enum Page : uint8_t { STAT, MESH, MSG, NET, SYS, COUNT };
 struct Snapshot {
   const char* node = "";
   uint16_t millivolts = 0;
@@ -19,6 +19,9 @@ struct Snapshot {
   const char* message = "";
   float freq = 0, bandwidth = 0;
   int sf = 0, tx = 0;
+  bool wifiEnabled = false, wifiConfigured = false, wifiConnected = false;
+  const char* ip = "";
+  int rssi = 0;
 };
 inline void line(DisplayDriver& d, int x, int y, int w, const char* src) {
   // SSD1306's built-in 6x8 font. Strip controls and collapse UTF-8 glyphs.
@@ -38,11 +41,12 @@ inline void rule(DisplayDriver& d, int y) { d.fillRect(0, y, 128, 1); }
 inline void frame(DisplayDriver& d, Page page, const char* heading) {
   d.setTextSize(1); d.setColor(UIColor::primary_txt);
   line(d, 2, 1, 124, heading); rule(d, 10); rule(d, 53);
-  static const char* tabs[] = {"STAT", "MESH", "MSG", "SYS"};
+  static const char* tabs[] = {"STAT", "MESH", "MSG", "NET", "SYS"};
   for (int i = 0; i < COUNT; ++i) {
-    const int x = i * 32;
-    if (i == page) { d.fillRect(x, 55, 31, 9); d.setColor(UIColor::window_bkg); }
-    int tx = x + (32 - (int)strlen(tabs[i])*6)/2;
+    const int x = i * 128 / COUNT;
+    const int w = (i+1)*128/COUNT - x;
+    if (i == page) { d.fillRect(x, 55, w, 9); d.setColor(UIColor::window_bkg); }
+    int tx = x + (w - (int)strlen(tabs[i])*6)/2;
     d.setCursor(tx, 56); d.print(tabs[i]); d.setColor(UIColor::primary_txt);
   }
 }
@@ -116,7 +120,7 @@ inline void render(DisplayDriver& d, Page p, const Snapshot& s) {
   char buf[48];
   switch (p) {
     case STAT:
-      frame(d,p,"VTR / FIELD TERMINAL"); mascot(d);
+      frame(d,p,"PIPCORE / TERMINAL"); mascot(d);
       line(d,35,13,92,s.node);
       if (s.millivolts) snprintf(buf,sizeof(buf),"%s %u.%02uV",s.externalPower?"USB":"PWR",(unsigned)s.millivolts/1000,(unsigned)(s.millivolts%1000)/10);
       else snprintf(buf,sizeof(buf),"PWR --");
@@ -132,8 +136,17 @@ inline void render(DisplayDriver& d, Page p, const Snapshot& s) {
       } break;
     case MSG:
       frame(d,p,"MSG // LAST RECEIVED");
-      if (!s.sender[0]) { line(d,2,19,124,"No preview yet"); line(d,2,32,124,"Use MeshCore app"); }
-      else { line(d,2,13,124,s.sender); messageLines(d,s.message,24,3); } break;
+      if (!s.sender[0]) { line(d,2,16,124,"No preview yet"); line(d,2,28,124,"Use MeshCore app"); }
+      else { line(d,2,13,124,s.sender); messageLines(d,s.message,23,2); }
+      line(d,2,43,124,"Hold: quick send"); break;
+    case NET:
+      frame(d,p,"NET // WIFI");
+      line(d,2,13,124,s.wifiConnected?"WIFI CONNECTED":(!s.wifiEnabled?"WIFI DISABLED":(!s.wifiConfigured?"NOT CONFIGURED":"WIFI DISCONNECTED")));
+      if (s.wifiConnected) {
+        snprintf(buf,sizeof(buf),"IP %s",s.ip); line(d,2,23,124,buf);
+        snprintf(buf,sizeof(buf),"SIGNAL %d dBm",s.rssi); line(d,2,33,124,buf);
+      } else line(d,2,28,124,"Set via MeshCore app");
+      line(d,2,43,124,"LoRa independent"); break;
     case SYS:
       frame(d,p,"SYS // RADIO");
       snprintf(buf,sizeof(buf),"RF %.3f MHz",s.freq); line(d,2,13,124,buf);

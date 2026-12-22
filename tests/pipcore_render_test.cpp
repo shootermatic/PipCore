@@ -31,8 +31,10 @@ int main(){
   s.freq=917.375;s.bandwidth=62.5;s.sf=8;s.tx=22;
   for(int i=0;i<fieldui::COUNT;++i)fieldui::render(d,(fieldui::Page)i,s);
   assert(d.has("PWR 4.01V")); assert(d.has("CONTACTS: 350")); assert(d.has("BLE PIN: 123456")); assert(d.has("RF 917.375 MHz"));
+  s.wifiEnabled=true;s.wifiConfigured=true;s.wifiConnected=true;s.ip="255.255.255.255";s.rssi=-110;
+  fieldui::render(d,fieldui::NET,s);assert(d.has("IP 255.255.255.255"));assert(d.has("SIGNAL -110 dBm"));
   s.connected=true;fieldui::render(d,fieldui::STAT,s);assert(d.has("APP CONNECTED"));
   fieldui::frame(d,fieldui::MSG,"MSG // INCOMING 32");fieldui::messageLines(d,s.message,24,3);
   fieldui::line(d,36,43,90,"INITIALISING");fieldui::mascot(d);
-  std::cout<<"PASS: all four screens, live-value formatting, empty states, long text, UTF-8, incoming preview and startup elements fit within 128x64.\n";
+  std::cout<<"PASS: all five screens, live-value formatting, empty states, long text, UTF-8, incoming preview and startup elements fit within 128x64.\n";
 }
