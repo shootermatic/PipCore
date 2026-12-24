@@ -40,6 +40,7 @@
 #include "FieldTerminalUI.h"
 #include "PipQuickSend.h"
 #include "PipPairing.h"
+#include "PipMessageIndicator.h"
 #include <esp_gap_ble_api.h>
 #include <Preferences.h>
 #include <Utils.h>
@@ -1072,11 +1073,21 @@ class MsgPreviewScreen : public UIScreen {
   int num_unread;
   int head = MAX_UNREAD_MSGS - 1; // index of latest unread message
   MsgEntry unread[MAX_UNREAD_MSGS];
+#ifdef VTR_FIELD_TERMINAL
+  pipnotify::Pulse _unreadPulse;
+#endif
 
 public:
   MsgPreviewScreen(UITask* task, mesh::RTCClock* rtc) : _task(task), _rtc(rtc) { num_unread = 0; }
 
+#ifdef VTR_FIELD_TERMINAL
+  bool notificationOn(uint32_t now) const { return _unreadPulse.on(now, num_unread > 0); }
+#endif
+
   void addPreview(uint8_t path_count, const char* from_name, const char* msg) {
+#ifdef VTR_FIELD_TERMINAL
+    _unreadPulse.received(millis());
+#endif
     head = (head + 1) % MAX_UNREAD_MSGS;
     if (num_unread < MAX_UNREAD_MSGS) num_unread++;
 
@@ -1140,7 +1151,9 @@ public:
   }
 
   bool handleInput(char c) override {
-    if (c == KEY_NEXT || c == KEY_RIGHT) {
+    const uint8_t key = static_cast<uint8_t>(c);
+    if (key == KEY_NEXT || key == KEY_RIGHT) {
+      if (num_unread <= 0) { _task->gotoHomeScreen(); return true; }
       head = (head + MAX_UNREAD_MSGS - 1) % MAX_UNREAD_MSGS;
       num_unread--;
       if (num_unread == 0) {
@@ -1252,7 +1265,11 @@ void UITask::onMessageRecv(mesh::Packet *pkt, const ContactInfo &from, uint8_t t
   setCurrScreen(msg_preview);
 
   if (_display != NULL) {
+#ifdef VTR_FIELD_TERMINAL
+    if (!_display->isOn()) {
+#else
     if (!_display->isOn() && !hasConnection()) {
+#endif
       _display->turnOn(_node_prefs->ui_max_partial);
     }
     if (_display->isOn()) {
@@ -1278,7 +1295,11 @@ void UITask::onChannelMessageRecv(mesh::Packet *pkt, ChannelDetails& channel_det
   setCurrScreen(msg_preview);
 
   if (_display != NULL) {
+#ifdef VTR_FIELD_TERMINAL
+    if (!_display->isOn()) {
+#else
     if (!_display->isOn() && !hasConnection()) {
+#endif
       _display->turnOn(_node_prefs->ui_max_partial);
     }
     if (_display->isOn()) {
@@ -1294,9 +1315,12 @@ void UITask::onChannelMessageRecv(mesh::Packet *pkt, ChannelDetails& channel_det
 
 void UITask::onQueueSizeChanged(int msgcount) {
   _msgcount = msgcount;
+#ifndef VTR_FIELD_TERMINAL
   if (msgcount == 0) {
     gotoHomeScreen();
   }
+#endif
+  // PipCore previews are acknowledged on-device, independently of phone sync.
 }
 
 void UITask::onDiscoveredContact(ContactInfo &contact, bool is_new, uint8_t path_len, const uint8_t* path) {
@@ -1316,7 +1340,10 @@ void UITask::onControlDataRecv(const mesh::Packet* packet) {
 }
 
 void UITask::userLedHandler() {
-#ifdef PIN_STATUS_LED
+#if defined(VTR_FIELD_TERMINAL) && defined(P_LORA_TX_LED)
+  board.setMessageIndicator(msg_preview != nullptr &&
+                            ((MsgPreviewScreen*)msg_preview)->notificationOn(millis()));
+#elif defined(PIN_STATUS_LED)
   int cur_time = millis();
   if (cur_time > next_led_change) {
     if (led_state == 0) {

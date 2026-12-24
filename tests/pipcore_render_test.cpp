@@ -1,6 +1,7 @@
 #include <helpers/ui/DisplayDriver.h>
 #include "FieldTerminalUI.h"
 #include "PipPairing.h"
+#include "PipMessageIndicator.h"
 #include <cassert>
 #include <iostream>
 #include <string>
@@ -64,5 +65,15 @@ int main(){
   pairing.begin(false,true,false,false,0); assert(pairing.phase==P::Normal);
   pairing.begin(true,false,false,false,0); assert(pairing.phase==P::Normal);
   pairing.begin(true,true,false,false,UINT32_MAX-50); assert(pairing.keepAwake(20));
-  std::cout<<"PASS: all five screens, live-value formatting, empty states, long text, UTF-8, incoming preview, startup and pairing screens fit within 128x64; pairing state tests passed.\n";
+  pipnotify::Pulse pulse;
+  pulse.received(1000);
+  assert(pulse.on(1000,true)); assert(pulse.on(1099,true)); assert(!pulse.on(1100,true));
+  assert(pulse.on(1200,true)); assert(pulse.on(1299,true)); assert(!pulse.on(1300,true));
+  assert(!pulse.on(3999,true)); assert(pulse.on(4000,true));
+  assert(!pulse.on(4000,false)); // clearing local unread also clears notification
+  pulse.received(4500); assert(pulse.on(4500,true)); // restart on new arrival
+  pulse.received(UINT32_MAX-50); assert(pulse.on(20,true)); // millis rollover
+  assert(pipnotify::ledLevel(true,false)); assert(pipnotify::ledLevel(true,true));
+  assert(pipnotify::ledLevel(false,true)); assert(!pipnotify::ledLevel(false,false));
+  std::cout<<"PASS: all five screens, live-value formatting, empty states, long text, UTF-8, incoming preview, startup and pairing screens fit within 128x64; pairing state and unread LED timing tests passed.\n";
 }

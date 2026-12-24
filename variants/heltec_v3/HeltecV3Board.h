@@ -3,6 +3,9 @@
 #include <Arduino.h>
 #include <helpers/RefCountedDigitalPin.h>
 #include <helpers/ESP32Board.h>
+#ifdef VTR_FIELD_TERMINAL
+#include <helpers/ui/companion-new/PipMessageIndicator.h>
+#endif
 
 // built-ins
 #ifndef PIN_VBAT_READ              // set in platformio.ini for boards like Heltec Wireless Paper (20)
@@ -20,6 +23,12 @@
 class HeltecV3Board : public ESP32Board {
 private:
   bool adc_active_state;
+#if defined(VTR_FIELD_TERMINAL) && defined(P_LORA_TX_LED)
+  bool _txLed = false, _msgLed = false;
+  void refreshWhiteLed() {
+    digitalWrite(P_LORA_TX_LED, pipnotify::ledLevel(_txLed, _msgLed) ? HIGH : LOW);
+  }
+#endif
 
 public:
   RefCountedDigitalPin periph_power;
@@ -49,6 +58,16 @@ public:
       rtc_gpio_deinit((gpio_num_t)P_LORA_DIO_1);
     }
   }
+
+#if defined(VTR_FIELD_TERMINAL) && defined(P_LORA_TX_LED)
+  // One physical LED, owned here by both indications. TX stays solid
+  // throughout an actual transmission, then the unread pulse resumes.
+  void onBeforeTransmit() override { _txLed = true; refreshWhiteLed(); }
+  void onAfterTransmit() override { _txLed = false; refreshWhiteLed(); }
+  void setMessageIndicator(bool on) {
+    if (on != _msgLed) { _msgLed = on; refreshWhiteLed(); }
+  }
+#endif
 
   uint16_t getBattMilliVolts() override {
     analogReadResolution(10);
